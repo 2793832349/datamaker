@@ -1,0 +1,9 @@
+.DS_Store
+.env
+.venv/
+__pycache__/
+*.log
+*.db
+*.pid
+backend/_jobs/
+backend/_submissions/

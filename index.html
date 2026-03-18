@@ -1,0 +1,428 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>DataMaker By —— Wangzyy</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.development.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+    <script src="https://unpkg.com/babel-standalone@6/babel.min.js"></script>
+  </head>
+  <body class="bg-gray-50 text-slate-900">
+    <div id="root"></div>
+
+    <script type="text/babel">
+      const API_BASE = '';
+
+      function classNames(...xs) {
+        return xs.filter(Boolean).join(' ');
+      }
+
+      function Card({ title, subtitle, children, right }) {
+        return (
+          <div className="rounded-2xl border border-slate-200 bg-white shadow-lg">
+            <div className="flex items-start justify-between gap-4 border-b border-slate-200 px-5 py-4">
+              <div>
+                <div className="text-lg font-semibold tracking-tight">{title}</div>
+                {subtitle ? (
+                  <div className="mt-1 text-sm text-slate-600">{subtitle}</div>
+                ) : null}
+              </div>
+              {right ? <div className="shrink-0">{right}</div> : null}
+            </div>
+            <div className="px-5 py-4">{children}</div>
+          </div>
+        );
+      }
+
+      function Badge({ children, tone = 'slate' }) {
+        const tones = {
+          slate: 'bg-slate-100 text-slate-700 border-slate-200',
+          green: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+          yellow: 'bg-amber-50 text-amber-700 border-amber-200',
+          red: 'bg-rose-50 text-rose-700 border-rose-200',
+          blue: 'bg-sky-50 text-sky-700 border-sky-200',
+        };
+        return (
+          <span className={classNames('inline-flex items-center rounded-full border px-2.5 py-1 text-xs', tones[tone] || tones.slate)}>
+            {children}
+          </span>
+        );
+      }
+
+      function pretty(obj) {
+        try {
+          return JSON.stringify(obj, null, 2);
+        } catch (e) {
+          return String(obj);
+        }
+      }
+
+      async function api(path, options = {}) {
+        const res = await fetch(API_BASE + path, {
+          headers: {
+            'Content-Type': 'application/json',
+            ...(options.headers || {}),
+          },
+          ...options,
+        });
+        const text = await res.text();
+        let data = null;
+        try {
+          data = text ? JSON.parse(text) : null;
+        } catch (e) {
+          data = text;
+        }
+        if (!res.ok) {
+          const msg = (data && data.detail) || (typeof data === 'string' ? data : 'Request failed');
+          throw new Error(msg);
+        }
+        return data;
+      }
+
+      function App() {
+        const [statement, setStatement] = React.useState('');
+        const [analysis, setAnalysis] = React.useState(null);
+        const [cases, setCases] = React.useState(10);
+        const [seed, setSeed] = React.useState(1);
+        const [dataPrefix, setDataPrefix] = React.useState('data');
+        const [solutionHint, setSolutionHint] = React.useState('');
+        const [dataExpectation, setDataExpectation] = React.useState('');
+        const [dataExpectationCustom, setDataExpectationCustom] = React.useState('');
+        const [stdCppFile, setStdCppFile] = React.useState(null);
+        const stdCppInputRef = React.useRef(null);
+        const [spj, setSpj] = React.useState(false);
+        const [jobId, setJobId] = React.useState('');
+        const [jobStatus, setJobStatus] = React.useState(null);
+        const [jobLog, setJobLog] = React.useState('');
+        const [busy, setBusy] = React.useState(false);
+        const [err, setErr] = React.useState('');
+
+        React.useEffect(() => {
+          if (!jobId) return;
+          let stopped = false;
+          const tick = async () => {
+            try {
+              const data = await api(`/api/jobs/${jobId}`);
+              if (stopped) return;
+              setJobStatus(data.status);
+              setJobLog(data.log || '');
+            } catch (e) {
+              if (stopped) return;
+              setErr(String(e.message || e));
+            }
+          };
+          tick();
+          const t = setInterval(tick, 1000);
+          return () => {
+            stopped = true;
+            clearInterval(t);
+          };
+        }, [jobId]);
+
+        const stateTone = (s) => {
+          if (s === 'done') return 'green';
+          if (s === 'error') return 'red';
+          if (s === 'queued') return 'yellow';
+          if (s === 'running') return 'blue';
+          return 'slate';
+        };
+
+        const onAnalyze = async () => {
+          setErr('');
+          setAnalysis(null);
+          setBusy(true);
+          try {
+            const data = await api('/api/analyze', { method: 'POST', body: JSON.stringify({ statement }) });
+            setAnalysis(data.analysis);
+          } catch (e) {
+            setErr(String(e.message || e));
+          } finally {
+            setBusy(false);
+          }
+        };
+
+        const onGenerate = async () => {
+          setErr('');
+          setJobId('');
+          setJobStatus(null);
+          setJobLog('');
+          setBusy(true);
+          try {
+            let data = null;
+            if (stdCppFile) {
+              const fd = new FormData();
+              fd.append('statement', statement);
+              fd.append('cases', String(Number(cases)));
+              fd.append('seed', String(Number(seed)));
+              if (dataPrefix.trim().length > 0) fd.append('data_prefix', dataPrefix.trim());
+              if (solutionHint.trim().length > 0) fd.append('solution_hint', solutionHint);
+              if (dataExpectation) fd.append('data_expectation', dataExpectation);
+              if (dataExpectationCustom.trim().length > 0) fd.append('data_expectation_custom', dataExpectationCustom);
+              fd.append('spj', String(spj));
+              fd.append('std_cpp', stdCppFile);
+              const res = await fetch('/api/jobs_with_std', { method: 'POST', body: fd });
+              const text = await res.text();
+              if (!res.ok) {
+                let msg = 'Request failed';
+                try {
+                  const obj = JSON.parse(text);
+                  msg = obj.detail || msg;
+                } catch (e) {
+                  msg = text || msg;
+                }
+                throw new Error(msg);
+              }
+              data = text ? JSON.parse(text) : null;
+            } else {
+              data = await api('/api/jobs', {
+                method: 'POST',
+                body: JSON.stringify({
+                  statement,
+                  cases: Number(cases),
+                  seed: Number(seed),
+                  data_prefix: dataPrefix.trim().length > 0 ? dataPrefix.trim() : null,
+                  solution_hint: solutionHint.trim().length > 0 ? solutionHint : null,
+                  data_expectation: dataExpectation || null,
+                  data_expectation_custom: dataExpectationCustom.trim().length > 0 ? dataExpectationCustom : null,
+                  spj,
+                }),
+              });
+            }
+            setJobId(data.job_id);
+          } catch (e) {
+            setErr(String(e.message || e));
+          } finally {
+            setBusy(false);
+          }
+        };
+
+        const canRun = statement.trim().length > 0 && !busy;
+        const st = jobStatus ? jobStatus.state : null;
+        const downloadUrl = jobId ? `/api/jobs/${jobId}/download` : '';
+
+        return (
+          <div className="min-h-screen">
+            <div className="mx-auto max-w-6xl px-6 py-10">
+              <div className="flex flex-col gap-2">
+                <div className="text-3xl font-bold tracking-tight">DataMaker</div>
+                <div className="text-slate-600">
+                  粘贴题面 → AI 分析约束 → 生成 gen.py/std.py → 批量生成 in/out → 一键下载 zip
+                </div>
+              </div>
+
+              {err ? (
+                <div className="mt-6 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
+                  {err}
+                </div>
+              ) : null}
+
+              <div className="mt-8 grid grid-cols-1 gap-6 lg:grid-cols-2">
+                <Card
+                  title="题面"
+                  subtitle="把题目描述、输入输出格式、数据范围等完整粘贴进来（越完整越好）"
+                  right={<Badge tone={canRun ? 'blue' : 'slate'}>{busy ? '忙碌中' : '就绪'}</Badge>}
+                >
+                  <textarea
+                    className="h-80 w-full resize-none rounded-xl border border-slate-200 bg-white p-4 text-sm text-slate-900 outline-none focus:border-sky-500 focus:ring-1 focus:ring-sky-200"
+                    placeholder="在这里粘贴题面..."
+                    value={statement}
+                    onChange={(e) => setStatement(e.target.value)}
+                  />
+                  <div className="mt-4 flex flex-wrap items-center gap-3">
+                    <button
+                      className={classNames(
+                        'rounded-xl px-4 py-2 text-sm font-semibold',
+                        canRun ? 'bg-sky-600 text-white hover:bg-sky-500' : 'bg-slate-200 text-slate-400'
+                      )}
+                      onClick={onAnalyze}
+                      disabled={!canRun}
+                    >
+                      分析数据范围
+                    </button>
+                    <div className="flex items-center gap-2">
+                      <div className="text-sm text-slate-600">数据前缀</div>
+                      <input
+                        type="text"
+                        className="w-28 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-sky-500 focus:ring-1 focus:ring-sky-200"
+                        value={dataPrefix}
+                        onChange={(e) => setDataPrefix(e.target.value)}
+                      />
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <div className="text-sm text-slate-600">数据组数</div>
+                      <input
+                        type="number"
+                        min="1"
+                        max="100"
+                        className="w-24 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-sky-500 focus:ring-1 focus:ring-sky-200"
+                        value={cases}
+                        onChange={(e) => setCases(e.target.value)}
+                      />
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <div className="text-sm text-slate-600">seed</div>
+                      <input
+                        type="number"
+                        min="0"
+                        className="w-28 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-sky-500 focus:ring-1 focus:ring-sky-200"
+                        value={seed}
+                        onChange={(e) => setSeed(e.target.value)}
+                      />
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <div className="text-sm text-slate-600">数据期望（可选）</div>
+                      <select
+                        className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-sky-500 focus:ring-1 focus:ring-sky-200"
+                        value={dataExpectation}
+                        onChange={(e) => {
+                          const v = e.target.value;
+                          setDataExpectation(v);
+                          if (v !== 'custom') setDataExpectationCustom('');
+                        }}
+                      >
+                        <option value="">不指定</option>
+                        <option value="uniform">均匀分布</option>
+                        <option value="extreme">极值优先</option>
+                        <option value="random">随机覆盖</option>
+                        <option value="custom">用户自定义</option>
+                      </select>
+                    </div>
+                    <label className="flex items-center gap-2 text-sm text-slate-700">
+                      <input
+                        type="checkbox"
+                        checked={spj}
+                        onChange={(e) => setSpj(e.target.checked)}
+                        className="h-4 w-4 rounded border-slate-300 bg-white text-emerald-600 focus:ring-emerald-400"
+                      />
+                      使用 SPJ（生成 checker.cc）
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <div className="text-sm text-slate-600">std.cpp</div>
+                      <input
+                        type="file"
+                        accept=".cpp"
+                        ref={stdCppInputRef}
+                        className="w-64 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700 file:mr-3 file:rounded-lg file:border-0 file:bg-slate-100 file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-slate-700 hover:file:bg-slate-200"
+                        onChange={(e) => {
+                          const f = e.target.files && e.target.files[0] ? e.target.files[0] : null;
+                          setStdCppFile(f);
+                        }}
+                      />
+                      {stdCppFile ? (
+                        <button
+                          className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700 hover:bg-slate-100"
+                          onClick={() => {
+                            setStdCppFile(null);
+                            if (stdCppInputRef.current) stdCppInputRef.current.value = '';
+                          }}
+                          type="button"
+                        >
+                          清除
+                        </button>
+                      ) : null}
+                    </div>
+                    <button
+                      className={classNames(
+                        'rounded-xl px-4 py-2 text-sm font-semibold',
+                        canRun ? 'bg-emerald-600 text-white hover:bg-emerald-500' : 'bg-slate-200 text-slate-400'
+                      )}
+                      onClick={onGenerate}
+                      disabled={!canRun}
+                    >
+                      AI 生成并跑数据
+                    </button>
+                  </div>
+                  {dataExpectation ? (
+                    <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-4">
+                      <div className="text-sm font-semibold text-slate-800">数据期望（可选）</div>
+                      <div className="mt-2 text-sm text-slate-700">
+                        {dataExpectation === 'uniform'
+                          ? '均匀分布：尽量让数据在范围内均匀覆盖，避免过度集中。'
+                          : dataExpectation === 'extreme'
+                          ? '极值优先：优先生成边界/极端值与容易卡实现的用例。'
+                          : dataExpectation === 'random'
+                          ? '随机覆盖：保持随机性同时覆盖典型形态。'
+                          : dataExpectation === 'custom'
+                          ? '用户自定义：用你的文字描述希望数据更偏向哪些形态。'
+                          : ''}
+                      </div>
+                      {dataExpectation === 'custom' ? (
+                        <textarea
+                          className="mt-3 h-36 w-full resize-none rounded-xl border border-slate-200 bg-white p-3 text-sm text-slate-900 outline-none focus:border-sky-500 focus:ring-1 focus:ring-sky-200"
+                          placeholder="例如：让 a 更偏大、b 更偏小；多生成重复值；构造单调/锯齿序列；优先生成能触发某个分支的用例..."
+                          value={dataExpectationCustom}
+                          onChange={(e) => setDataExpectationCustom(e.target.value)}
+                        />
+                      ) : null}
+                    </div>
+                  ) : null}
+                  <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-4">
+                    <div className="text-sm font-semibold text-slate-800">题目做法（可选，用于辅助生成）</div>
+                    <textarea
+                      className="mt-3 h-36 w-full resize-none rounded-xl border border-slate-200 bg-white p-3 text-sm text-slate-900 outline-none focus:border-sky-500 focus:ring-1 focus:ring-sky-200"
+                      placeholder="描述解题思路、关键算法或复杂度（可选）..."
+                      value={solutionHint}
+                      onChange={(e) => setSolutionHint(e.target.value)}
+                    />
+                  </div>
+                  <div className="mt-3 text-xs text-slate-500">
+                    提示：如果上传 std.cpp，会优先用你的标程编译并生成 .out；否则 AI 会生成 std（可能出现错误）。
+                  </div>
+                </Card>
+
+                <Card
+                  title="解析结果 / 任务状态"
+                  subtitle="分析结果会以 JSON 显示；生成任务会实时刷新日志"
+                  right={
+                    jobStatus && jobStatus.state ? (
+                      <Badge tone={stateTone(jobStatus.state)}>
+                        {jobStatus.state}{jobStatus.step ? `:${jobStatus.step}` : ''}
+                      </Badge>
+                    ) : (
+                      <Badge>无任务</Badge>
+                    )
+                  }
+                >
+                  <div className="grid grid-cols-1 gap-4">
+                    <div>
+                      <div className="mb-2 text-sm font-semibold text-slate-800">分析 JSON</div>
+                      <pre className="max-h-56 overflow-auto rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs text-slate-800">
+                        {analysis ? pretty(analysis) : '点击“分析数据范围”后显示...'}
+                      </pre>
+                    </div>
+                    <div>
+                      <div className="mb-2 flex items-center justify-between">
+                        <div className="text-sm font-semibold text-slate-800">任务日志</div>
+                        {st === 'done' ? (
+                          <a
+                            className="rounded-xl bg-sky-600 px-3 py-2 text-xs font-semibold text-white hover:bg-sky-500"
+                            href={downloadUrl}
+                          >
+                            下载 zip
+                          </a>
+                        ) : null}
+                      </div>
+                      {st === 'error' && jobStatus && jobStatus.error ? (
+                        <div className="mb-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+                          {jobStatus.error}
+                        </div>
+                      ) : null}
+                      <pre className="max-h-56 overflow-auto rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs text-slate-800">
+                        {jobId ? (jobLog || '等待日志...') : '创建任务后显示...'}
+                      </pre>
+                      {jobId ? <div className="mt-2 text-xs text-slate-500">job_id: {jobId}</div> : null}
+                    </div>
+                  </div>
+                </Card>
+              </div>
+            </div>
+          </div>
+        );
+      }
+
+      ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+    </script>
+  </body>
+</html>
